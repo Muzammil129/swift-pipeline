@@ -99,7 +99,7 @@ The generator is deliberately **not** orchestrated. It exists to produce a fixed
 
 **The generator library silently dropped the fields this project measures.** The `pacs008` package builds each transaction from a hardcoded field list in `_build_tx_base()`, so postal-address elements passed into it were discarded without an error — the output was valid `pacs.008` XML with no `<PstlAdr>` block at all. Its rendering path was abandoned in favour of driving Jinja2 directly, and the XSD-conformant template extended with `PostalAddress24` elements in the sequence order the schema requires (`StrtNm, BldgNb, PstCd, TwnNm, Ctry, AdrLine` — XSD sequences are order-sensitive, and getting it wrong invalidates the whole file). Silent field-dropping is precisely the failure mode this pipeline exists to detect, so shipping a generator that did the same thing would have been self-defeating.
 
-**The reporting dimension can't live where the failure can.** Grouping by destination country initially dropped 22% of payments — because `MISSING_COUNTRY` and `UNSTRUCTURED_ONLY` destroy the very field being grouped on. Corridor is instead derived from characters 5–6 of the creditor BIC, which is an ISO 3166 country code that no address defect can touch. The cost is honest: a BIC gives the *bank's* jurisdiction, not the beneficiary's location — a Manila beneficiary banking with HSBC Hong Kong reports as Hong Kong. That substitution is the exact thing CBPR+ exists to prevent, and it is used here only because the field it replaces is the field under measurement.
+**The reporting dimension can't live where the failure can.** In an early one-day test run, grouping by destination country dropped 22% of payments (4,515 of 20,000) — because `MISSING_COUNTRY` and `UNSTRUCTURED_ONLY` destroy the very field being grouped on. Corridor is instead derived from characters 5–6 of the creditor BIC, which is an ISO 3166 country code that no address defect can touch. The cost is honest: a BIC gives the *bank's* jurisdiction, not the beneficiary's location — a Manila beneficiary banking with HSBC Hong Kong reports as Hong Kong. That substitution is the exact thing CBPR+ exists to prevent, and it is used here only because the field it replaces is the field under measurement.
 
 **Failures compound across parties.** A payment needs both addresses clean. Debtor addresses are 88% clean and creditor addresses about 75%, so the payment-level rate (33.7%) is worse than either party's.
 
@@ -191,7 +191,7 @@ Grants are deliberately asymmetric. `account users` get `SELECT` on the fact, th
 ```
 generator/            synthetic pacs.008 generator + defect injection
 templates/            Jinja2 pacs.008.001.08 template + XSD
-pipeline/             PySpark Bronze → Silver
+pipeline/             early local prototype of Bronze → Silver, replaced by silver_databricks.ipynb
 airflow/
   dags/
     swift_pipeline.py   DAG: silver_parse >> dbt_build
@@ -216,7 +216,7 @@ cd generator
 python step2.py          # writes data/bronze/ and data/answer_key.csv
 ```
 
-**Bronze → Silver** — run `pipeline/silver_parsing.py` as a Databricks notebook (or the registered job) against a Unity Catalog external location pointing at the bucket.
+**Bronze → Silver** — run `silver_databricks.ipynb` on Databricks (or the registered job) against a Unity Catalog external location pointing at the bucket.
 
 **Gold, standalone**
 
