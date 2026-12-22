@@ -2,30 +2,186 @@ version: 2
 
 models:
   - name: fct_payment
-    description: "One row per payment. 448,000 cross-border pacs.008 payments with CBPR+ compliance flags."
+    description: "One row per payment. 448,000 cross-border pacs.008 payments with CBPR+ structured-address compliance flags. Union of silver_payments and silver_quarantine."
     columns:
       - name: uetr
         description: "Unique payment identifier."
         tests:
           - not_null
           - unique
+      - name: creation_dt
+        description: "Creation date and time of the pacs.008 message that carried the payment, from the group header (CreDtTm)."
+      - name: amount_cad
+        description: "Instructed amount in Canadian dollars, from pacs.008 InstdAmt."
       - name: corridor
-        description: "Destination country, derived from creditor BIC characters 5-6."
+        description: "ISO country code of the destination, derived from creditor BIC characters 5-6. Not taken from the address, which the defects being measured can destroy. It gives the jurisdiction of the creditor bank, not the location of the beneficiary."
         tests:
           - not_null
           - relationships:
               to: ref('dim_corridor')
               field: corridor
       - name: channel
+        description: "Payment intake channel, from the pacs.008 local instrument code (LclInstrm/Cd). Joins to dim_channel."
         tests:
           - relationships:
               to: ref('dim_channel')
               field: channel
+      - name: debtor_defect
+        description: "Defect found in the debtor address, or CLEAN if no validation rule matched. Joins to dim_defect.defect_code."
+        tests:
+          - relationships:
+              to: ref('dim_defect')
+              field: defect_code
       - name: creditor_defect
+        description: "Defect found in the creditor address, or CLEAN if no validation rule matched. Joins to dim_defect.defect_code."
         tests:
           - relationships:
               to: ref('dim_defect')
               field: defect_code
       - name: is_failing
+        description: "TRUE if either party address is non-compliant. Payment-level rate exceeds either party rate because both must be clean."
         tests:
           - not_null
+
+  - name: vw_address
+    description: "One row per party per payment. Splits each fct_payment row into a debtor address and a creditor address, so defects can be counted by address."
+    columns:
+      - name: uetr
+        description: "Unique payment identifier. Appears twice, once for each party."
+      - name: corridor
+        description: "ISO country code of the payment destination, from fct_payment. The same on both the debtor and creditor rows."
+      - name: channel
+        description: "Payment intake channel, from fct_payment."
+      - name: amount_cad
+        description: "Instructed amount of the payment in Canadian dollars. Repeated on both party rows, so summing it here double-counts."
+      - name: party
+        description: "Which party the address belongs to: debtor or creditor."
+      - name: defect
+        description: "Defect found in the address of this party, or CLEAN if no validation rule matched."
+
+  - name: rpt_headline
+    description: "One row per report: a single row with the overall failure rate across all payments."
+    columns:
+      - name: total_payments
+        description: "Number of payments in fct_payment."
+      - name: failing_payments
+        description: "Number of payments where at least one party address is non-compliant."
+      - name: pct_failing
+        description: "Failing payments as a percentage of all payments, rounded to 1 decimal place."
+
+  - name: rpt_corridor
+    description: "One row per destination country. Payment counts, failure rate and value by corridor."
+    columns:
+      - name: corridor
+        description: "ISO country code of the destination, derived from creditor BIC characters 5-6."
+      - name: country_name
+        description: "Name of the destination country, from dim_corridor."
+      - name: region
+        description: "Region of the destination country, from dim_corridor."
+      - name: infra_status
+        description: "Payment infrastructure migration status of the destination country: Migrated or Unknown, from dim_corridor. Sourced for US and GB only; all others marked Unknown rather than inferred."
+      - name: payments
+        description: "Number of payments in the corridor."
+      - name: failing
+        description: "Number of payments in the corridor where at least one party address is non-compliant."
+      - name: pct_failing
+        description: "Failing payments as a percentage of payments in the corridor, rounded to 1 decimal place."
+      - name: total_value_m
+        description: "Total instructed amount in the corridor, in millions of Canadian dollars, rounded to 1 decimal place."
+      - name: failing_value_m
+        description: "Instructed amount of failing payments in the corridor, in millions of Canadian dollars, rounded to 1 decimal place."
+
+  - name: rpt_channel
+    description: "One row per payment intake channel. Payment counts and failure rate by channel."
+    columns:
+      - name: channel
+        description: "Payment intake channel."
+      - name: segment
+        description: "Corporate or Retail, from dim_channel."
+      - name: format
+        description: "Input format or entry method of the channel, from dim_channel."
+      - name: migration_status
+        description: "Legacy for MT101, Native for the other channels, from dim_channel."
+      - name: payments
+        description: "Number of payments received through the channel."
+      - name: failing
+        description: "Number of payments through the channel where at least one party address is non-compliant."
+      - name: pct_failing
+        description: "Failing payments as a percentage of payments through the channel, rounded to 1 decimal place."
+
+  - name: rpt_corridor_defect
+    description: "One row per corridor and defect type. Counts non-compliant addresses; CLEAN addresses are excluded."
+    columns:
+      - name: corridor
+        description: "ISO country code of the payment destination. Debtor addresses are counted under the destination of their payment."
+      - name: defect
+        description: "Address defect type, as defined in dim_defect."
+      - name: addresses
+        description: "Number of debtor and creditor addresses with this defect. Counts addresses, not payments."
+
+  - name: rpt_remediation
+    description: "One row per corridor and remediation group. Counts non-compliant addresses by how they could be fixed; CLEAN addresses are excluded."
+    columns:
+      - name: corridor
+        description: "ISO country code of the payment destination. Debtor addresses are counted under the destination of their payment."
+      - name: remediation_group
+        description: "Auto-fixable or Needs source data, from dim_defect. The classification is modelled, not measured."
+      - name: addresses
+        description: "Number of debtor and creditor addresses in this remediation group. Counts addresses, not payments."
+
+  - name: rpt_remediation_impact
+    description: "One row per report: a single row comparing failing payments now with those still failing after rule-based fixes. The result is modelled, not measured."
+    columns:
+      - name: total_payments
+        description: "Number of payments in fct_payment."
+      - name: failing_now
+        description: "Number of payments where at least one party address is non-compliant."
+      - name: failing_after_autofix
+        description: "Number of payments where at least one party address has a defect classed as Needs source data, so rule-based fixes alone would not clear the payment."
+
+  - name: rpt_ground_truth
+    description: "One row per report: a single row comparing the defect labels from the pipeline with the generator answer key, matched on uetr and party."
+    columns:
+      - name: total_addresses
+        description: "Number of addresses matched between ref_answer_key and vw_address."
+      - name: agree
+        description: "Number of matched addresses where the pipeline label equals the answer key."
+      - name: disagree
+        description: "Number of matched addresses where the pipeline label differs from the answer key."
+      - name: pct_agree
+        description: "Agreeing addresses as a percentage of matched addresses, rounded to 2 decimal places."
+
+seeds:
+  - name: dim_defect
+    description: "One row per address defect type, including CLEAN. Carries remediation_group, which separates rule-fixable defects from those needing source-data recapture. SCD Type 1."
+    columns:
+      - name: defect_code
+        description: "Code for the address defect type. CLEAN means the address meets structured requirements."
+      - name: description
+        description: "Plain-language meaning of the defect code."
+      - name: remediation_group
+        description: "Auto-fixable, Needs source data, or None for CLEAN. The classification is modelled, not measured."
+
+  - name: dim_corridor
+    description: "One row per destination country. infra_status is sourced for US and GB only; all others marked Unknown rather than inferred. SCD Type 1."
+    columns:
+      - name: corridor
+        description: "Two-letter ISO 3166 country code of the destination."
+      - name: country_name
+        description: "Name of the destination country."
+      - name: region
+        description: "Region of the destination country."
+      - name: infra_status
+        description: "Payment infrastructure migration status of the destination country: Migrated or Unknown. Sourced for US and GB only; all others marked Unknown rather than inferred."
+
+  - name: dim_channel
+    description: "One row per payment intake channel. migration_status marks MT101 as Legacy and the other channels as Native. MT101 can carry the beneficiary address as free text (field 59, no letter option) or with country and town on their own line (59F)."
+    columns:
+      - name: channel
+        description: "Code for the payment intake channel."
+      - name: segment
+        description: "Corporate or Retail."
+      - name: format
+        description: "Input format or entry method of the channel: ISO 20022, MT, Bank portal, Bank app or Staff entry."
+      - name: migration_status
+        description: "Legacy for MT101, Native for the other channels."

@@ -33,3 +33,13 @@ models:
   swift_gold:
     # Config indicated by + and applies to all files under models/example/
       +materialized: view
+      # Write schema.yml descriptions to Unity Catalog as table and column comments
+      +persist_docs:
+        relation: true
+        columns: true
+
+seeds:
+  swift_gold:
+      +persist_docs:
+        relation: true
+        columns: true

@@ -4,7 +4,7 @@
 
 A data pipeline that answers one question a bank has to answer before the CBPR+ structured-address deadline: *what percentage of our cross-border payments would be rejected, and why?*
 
-**33.7% of 448,000 payments carry at least one non-compliant address. The remediation split is modelled, not measured — see Limitations**.
+**33.7% of 448,000 synthetic payments carry at least one non-compliant address. The remediation split is modelled, not measured — see Limitations**.
 
 ![Dashboard](docs/swift_dashboard.png)
 
@@ -39,7 +39,7 @@ A bank facing that deadline needs to know its exposure, where it's concentrated,
                                                           │  dbt (Gold)         │
                                                           │  9 models           │
                                                           │  3 seeded dimensions│
-                                                          │  7 schema tests     │
+                                                          │  8 schema tests     │
                                                           │  3 singular tests   │
                                                           └─────────┬───────────┘
                                                                     │
@@ -105,7 +105,7 @@ The generator is deliberately **not** orchestrated. It exists to produce a fixed
 
 **Quarantine is a work queue, not an error log.** Non-compliant payments are still valid payments — they're routed aside for remediation rather than dropped. Dead-letter is separate and holds only genuinely unparseable XML. Reconciliation exceptions get a third table, because a count mismatch has nothing to quarantine and no dead-letter schema to fit.
 
-**Parse the unsplittable format once.** XML can't be split across executors — one file is one task. Landing the parsed output as Delta before any downstream work cut the pipeline from 977s to 56s, because Spark had been re-parsing the XML on every action.
+**Parse the unsplittable format once.** XML can't be split across executors — one file is one task. Landing the parsed output as Delta before any downstream work stops Spark re-parsing the XML on every action. Together with moving from local Docker to Databricks, this took the pipeline from 977s to 56s. The two effects weren't measured separately.
 
 **Dimensions are SCD Type 1.** The remediation classification is a current operational judgement, not a historical fact. If it needed to reflect what was assessed at the time — for audit — Type 2 with effective dates would be correct.
 
@@ -150,14 +150,15 @@ The join is checked for grain before the result is trusted. The answer key has t
 
 A Kimball star schema built in dbt. The fact table, `fct_payment`, is at **payment grain** — one row per payment, 448,000 rows — carrying the corridor, channel, both parties' defect labels and an `is_failing` flag. Three dimensions (`dim_corridor`, `dim_channel`, `dim_defect`) are **dbt seeds**: small, human-maintained reference data kept as CSVs in Git, so a reclassification shows up as a reviewable diff. Reporting views sit on top: headline rate, corridor, channel, defect breakdown, remediation and ground truth.
 
-**Schema tests (7)** on `fct_payment`:
+**Schema tests (8)** on `fct_payment`:
 
 | Column | Tests | Why |
 |---|---|---|
 | `uetr` | `not_null`, `unique` | A duplicate payment would inflate every report |
 | `corridor` | `not_null`, `relationships` → `dim_corridor` | Corridor comes from `substring(creditor_bic, 5, 2)`. A malformed BIC would produce a code outside the eight, the inner join in the corridor report would silently drop those payments, and totals would stop summing to 448,000 with nothing flagging it. This test fails loudly instead. |
 | `channel` | `relationships` → `dim_channel` | Same silent-drop risk on the channel report |
-| `creditor_defect` | `relationships` → `dim_defect` | An unknown defect code would drop out of remediation reporting |
+| `debtor_defect` | `relationships` → `dim_defect` | An unknown defect code would drop out of remediation reporting |
+| `creditor_defect` | `relationships` → `dim_defect` | Same silent-drop risk on the creditor side |
 | `is_failing` | `not_null` | Every report depends on it |
 
 The three singular tests are covered under Validation.
@@ -166,7 +167,8 @@ The three singular tests are covered under Validation.
 
 Unity Catalog does two jobs here. The **catalog** half: an external location over the S3 bucket, a storage credential, three-part names. The **governance** half: table and column comments on every Gold object, and grants.
 
-Grants are deliberately asymmetric. `account users` get `SELECT` on the fact, the dimensions and the reporting views. Silver and Bronze get nothing — they carry debtor and creditor names and full postal addresses, which in a bank is PII. Analysts read Gold; row-level payment data stays with the pipeline's own identity, enforced in Unity Catalog rather than application code. (This is a single-user workspace, so the grants demonstrate the pattern rather than protect anyone.)
+Grants are deliberately asymmetric. `account users` get `SELECT` on the fact, the dimensions and three of the seven reporting views: `rpt_headline`, `rpt_corridor` and `rpt_channel`. Silver and Bronze get nothing — they carry debtor and creditor names and full postal addresses, which in a bank is PII. Analysts can read `fct_payment`, which is row-level but holds no names or addresses; those stay in Silver and Bronze, enforced in Unity Catalog rather than application code. (This is a single-user workspace, so the grants demonstrate the pattern rather than protect anyone.)
+
 ---
 
 ## Stack
@@ -198,7 +200,7 @@ airflow/
       models/             9 models + sources + schema tests
       seeds/              3 dimension CSVs
       tests/              3 singular tests
-docs/                 session notes — one per working session, with decisions and alternatives
+docs/                 dashboard screenshot
 ```
 
 The dbt project lives under `airflow/include/` rather than the repo root so that the Airflow container and a local `dbt` run use the same files. Astro mounts `include/` at `/usr/local/airflow/include/`.
@@ -250,7 +252,7 @@ Defect rates per corridor and per channel are **assumptions**, not sourced figur
 
 ## Limitations
 
-**The synthetic data is cleaner than real traffic.** Swift's September 2026 CBPR+ data shows about half of addresses fully unstructured, 12–20% hybrid and up to 14% with no address; this generator plants far fewer unstructured addresses and no hybrid or address-less parties. Defect rates are assumptions — only format shares are published. The six planted defect types cover the main format failures; untested format failures include line-count and town-length limits, non-Latin characters and address-less parties. The research also lists data-quality defects that pass format checks.
+**The synthetic data is cleaner than real traffic.** Swift's September 2026 CBPR+ data shows about half of addresses fully unstructured, 12–20% hybrid and up to 14% with no address; this generator plants far fewer unstructured addresses and no hybrid or address-less parties. Defect rates are assumptions — only format shares are published. The six planted defect types cover the main format failures; untested format failures include line-count and town-length limits, non-Latin characters and address-less parties.
 
 **The remediation split is modelled, not measured.** Every planted defect is reversible by construction — `MISSING_TOWN` keeps a postcode that maps to exactly one town, and `UNSTRUCTURED_ONLY` writes a clean `{town} {postcode}` line — so the 21.4% is a count of labels, not a recovery rate. Real recovery is much harder: the best published parser scores 0.801 F1 on real SWIFT addresses. v2 adds a recovery step scored against the answer key.
 
